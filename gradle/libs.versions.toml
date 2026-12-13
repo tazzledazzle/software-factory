@@ -1,0 +1,21 @@
+[versions]
+kotlin          = "2.5.0"
+temporal        = "1.26.1"
+otel-agent      = "2.11.0"
+otel-sdk        = "1.44.0"
+logback         = "1.5.12"
+junit           = "5.11.3"
+jackson         = "2.14.2"
+
+[libraries]
+temporal-sdk        = { module = "io.temporal:temporal-sdk",        version.ref = "temporal" }
+temporal-kotlin     = { module = "io.temporal:temporal-kotlin",     version.ref = "temporal" }
+temporal-testing    = { module = "io.temporal:temporal-testing",    version.ref = "temporal" }
+otel-api            = { module = "io.opentelemetry:opentelemetry-api", version.ref = "otel-sdk" }
+otel-sdk-core       = { module = "io.opentelemetry:opentelemetry-sdk", version.ref = "otel-sdk" }
+jackson-databind   = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+logback-classic     = { module = "ch.qos.logback:logback-classic",  version.ref = "logback" }
+junit-jupiter       = { module = "org.junit.jupiter:junit-jupiter",  version.ref = "junit" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

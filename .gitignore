@@ -3,4 +3,16 @@
 .dolt/
 *.db
 .beads-credential-key
-.beads/proxieddb/
+.beads/
+.planning/
+
+.agents/
+.claude/
+.codex/
+
+# gradle
+.gradle/
+build/
+
+# kotlin
+.kotlin/
