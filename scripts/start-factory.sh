@@ -52,6 +52,8 @@ fi
 # ── 4. Worker ────────────────────────────────────────────────────────────────
 echo "▶ Starting factory worker…"
 cd "$ROOT"
+# The verifier runs ./gradlew :holdout:run from here; the holdout sources never enter a sandbox.
+export FACTORY_ROOT="$(pwd -P)"
 ./gradlew :factory-core:run \
   -PjvmArgs="-javaagent:$OTEL_AGENT_JAR" \
   --console=plain &
@@ -63,7 +65,8 @@ echo "  Temporal UI  → http://localhost:8233"
 echo "  Traces dir   → $TRACES_DIR"
 echo ""
 echo "To start a sample workflow:"
-echo "  ./gradlew :app:run --args='--starter' (or run Starter.kt from your IDE)"
+echo "  ./gradlew :factory-core:runStarter --args='<repoUrl> <specPath> [LOW|MEDIUM|HIGH]'"
+echo "  (HIGH tier waits for: ./gradlew :factory-core:runStarter --args='--approve <workflowId>')"
 echo ""
 echo "Press Ctrl+C to stop all processes."
 

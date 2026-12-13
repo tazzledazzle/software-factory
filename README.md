@@ -114,12 +114,13 @@ The project currently runs as **Design C** (single machine). Builder and verifie
 - **`runChecks`:** `./gradlew check` in the worktree, then `:holdout:run` against the commit; failure output is capped and mapped to `CheckReport.failures`.
 - **`holdout` module:** `AcceptanceCriterion` / `CriterionResult` / `HoldoutRunner` CLI with a documented exit-code and `FAIL [id]: reason` output contract; a Gradle gate that fails the build if any criterion lacks a meta-test; one criterion, `ProtectedPathsCriterion`.
 - A Kotlin-aware Temporal data converter and polymorphic JSON typing for `WorkResult` (both were silent workflow-hanging failures before).
-- Unit tests for every piece above (40 tests; see [Testing](#testing)).
+- Unit tests for every piece above (40 tests), plus a six-case full-loop integration suite with a scripted model (see [Testing](#testing)).
+- **Single-machine operation (Design C):** `scripts/start-factory.sh` starts the Temporal dev server, collector and workers; `runStarter` starts and approves workflows.
 
 ### Not yet implemented
 
 - **Real pull requests.** `openPullRequest` is still a stub that returns a fake URL.
-- **End-to-end verification** with a real git remote, real model and real Gradle project.
+- **Real-model verification.** The loop is proven end to end with a scripted model; the Anthropic client and the real `implement` path have never made a live call.
 - **Behavioural holdout criteria.** Today a patch that touches no protected path passes the holdout stage.
 - **Verifier isolation.** `./gradlew check` runs builder-authored build scripts with host filesystem and network access; builder and verifier workers also share one JVM in `Main.kt`.
 - **Idempotent activities and cancellation-safe teardown.**
@@ -151,9 +152,12 @@ export ANTHROPIC_API_KEY=...        # required for implement()
 
 ### Start a workflow
 
-Run `factory.StarterKt` (`factory-core/src/main/kotlin/factory/Starter.kt`) from your IDE. It currently uses a hard-coded demo repo and spec, so edit it to point at a repository you control. `--approve` sends the approval signal to a waiting HIGH-tier workflow. Watch progress in the Temporal UI at <http://localhost:8233>.
+```bash
+./gradlew :factory-core:runStarter --args="<repoUrl> <specPath> [LOW|MEDIUM|HIGH]"
+./gradlew :factory-core:runStarter --args="--approve <workflowId>"   # releases a waiting HIGH-tier run
+```
 
-> The "start a sample workflow" hint printed by `start-factory.sh` is out of date; fixing it is tracked in the housekeeping bead.
+`repoUrl` is anything `git clone` accepts, including a local path. `specPath` is relative to the repo root. The workflow ID is printed on start. Watch progress in the Temporal UI at <http://localhost:8233>.
 
 ### Writing a spec
 
@@ -174,10 +178,24 @@ Working directories: mirrors in `/tmp/factory-repos`, worktrees in `/tmp/factory
 ## Testing
 
 ```bash
-./gradlew check                   # everything: factory-core + holdout
-./gradlew :factory-core:test      # workflow, activity and converter tests (no network, no live Temporal)
-./gradlew :holdout:test           # criterion meta-tests
+./gradlew check                          # everything fast: factory-core + holdout (no integration tests)
+./gradlew :factory-core:test             # workflow, activity and converter tests (no network, no live Temporal)
+./gradlew :holdout:test                  # criterion meta-tests
+./gradlew :factory-core:integrationTest  # full-loop proof, ~45s (needs git; no API key)
 ```
+
+### Full-loop proof (Design C)
+
+`FullLoopIntegrationTest` runs the whole loop on one machine with everything real except the model: real git worktrees, real `./gradlew check` inside the sandbox, real `./gradlew :holdout:run`, and real builder and verifier workers on separate Temporal queues. The model is a scripted `ModelGateway` that replays canned diffs against a tiny sample Gradle repo (`SampleRepo`) that starts in a deliberately failing state. Cases:
+
+1. Happy path: a correct patch passes both gates and yields a pull request.
+2. Bad patch then good: the real Gradle failure text reaches the next prompt and the second attempt passes.
+3. Exhaustion: three useless patches escalate, and the sandbox is torn down.
+4. Holdout wall: a patch that plants a file under `holdout/` is refused before it touches the sandbox.
+5. Defence in depth: a committed patch that slipped past the builder guard is rejected by the holdout gate.
+6. HIGH tier: the workflow waits for `approve`, then the PR carries the approver.
+
+This proves the loop is wired correctly. It does not prove model quality: no real model is called (see the smoke-test bead), and the pull request is still a stub.
 
 - Workflow tests use Temporal's in-process `TestWorkflowEnvironment` with stub activities.
 - Builder tests use real git against a temporary local repository and a fake `ModelGateway`.

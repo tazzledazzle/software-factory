@@ -11,29 +11,28 @@ import org.slf4j.LoggerFactory
 
 private val log = LoggerFactory.getLogger("factory.Starter")
 
-/**
- * One-shot starter for local dev. Run after `./scripts/start-factory.sh` is up.
- * Pass `--approve` to send an approve signal to an already-running workflow.
- */
+private const val USAGE = """
+Usage (run after ./scripts/start-factory.sh is up):
+  runStarter --args="<repoUrl> <specPath> [LOW|MEDIUM|HIGH]"   start a workflow and wait for the result
+  runStarter --args="--approve <workflowId> [approver]"        approve a waiting HIGH-tier workflow
+"""
+
+/** repoUrl may be any URL or local path `git clone` accepts; specPath is relative to the repo root. */
 fun main(args: Array<String>) {
     val service = WorkflowServiceStubs.newLocalServiceStubs()
     val client  = WorkflowClient.newInstance(service, FactoryDataConverter.clientOptions())
 
-    val workflowId = "task-demo-001"
-
-    if (args.contains("--approve")) {
-        val stub = client.newWorkflowStub(TaskWorkflow::class.java, workflowId)
-        stub.approve("human-operator")
+    if (args.firstOrNull() == "--approve") {
+        val workflowId = args.getOrNull(1) ?: run { println(USAGE); return }
+        client.newWorkflowStub(TaskWorkflow::class.java, workflowId).approve(args.getOrNull(2) ?: "human-operator")
         log.info("Sent approve signal to $workflowId")
         return
     }
 
-    val spec = SpecRef(
-        id       = workflowId,
-        repoUrl  = "https://github.com/example/repo",
-        specPath = "specs/demo.md",
-        riskTier = RiskTier.LOW,
-    )
+    if (args.size < 2) { println(USAGE); return }
+    val tier = args.getOrNull(2)?.let { RiskTier.valueOf(it.uppercase()) } ?: RiskTier.LOW
+    val workflowId = "task-${System.currentTimeMillis()}"
+    val spec = SpecRef(id = workflowId, repoUrl = args[0], specPath = args[1], riskTier = tier)
 
     val stub = client.newWorkflowStub(
         TaskWorkflow::class.java,
@@ -43,7 +42,10 @@ fun main(args: Array<String>) {
             .build(),
     )
 
-    log.info("Starting workflow $workflowId …")
+    log.info("Starting workflow $workflowId (tier=$tier) …")
+    if (tier >= RiskTier.HIGH) {
+        log.info("HIGH tier: after checks pass it waits for:  runStarter --args=\"--approve $workflowId\"")
+    }
     val result = stub.run(spec)
     log.info("Workflow completed: $result")
 }
