@@ -6,7 +6,6 @@ import factory.workflow.TaskWorkflow
 import factory.workflow.TaskWorkflowImpl
 import io.temporal.client.WorkflowClient
 import io.temporal.client.WorkflowOptions
-import io.temporal.serviceclient.WorkflowServiceStubs
 import org.slf4j.LoggerFactory
 
 private val log = LoggerFactory.getLogger("factory.Starter")
@@ -19,7 +18,7 @@ Usage (run after ./scripts/start-factory.sh is up):
 
 /** repoUrl may be any URL or local path `git clone` accepts; specPath is relative to the repo root. */
 fun main(args: Array<String>) {
-    val service = WorkflowServiceStubs.newLocalServiceStubs()
+    val service = factory.config.WorkerConfig.temporalService()
     val client  = WorkflowClient.newInstance(service, FactoryDataConverter.clientOptions())
 
     if (args.firstOrNull() == "--approve") {

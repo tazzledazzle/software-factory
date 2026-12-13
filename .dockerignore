@@ -1,0 +1,12 @@
+# Keep build contexts small and keep local state, secrets and VCS metadata out of every image.
+**/build
+**/.gradle
+**/.kotlin
+.git
+.idea
+.vscode
+.factory-data
+.beads
+.env
+docs
+app

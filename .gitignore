@@ -16,3 +16,6 @@ build/
 
 # kotlin
 .kotlin/
+
+# factory runtime data (worktrees, mirrors, temporal db, traces)
+.factory-data/

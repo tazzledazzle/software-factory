@@ -1,6 +1,7 @@
 package factory.gateway
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import factory.config.nonBlank
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -23,7 +24,7 @@ class ModelGatewayException(message: String) : RuntimeException(message)
 class AnthropicModelGateway(
     private val apiKey: String,
     private val model: String = DEFAULT_MODEL,
-    private val baseUrl: String = "https://api.anthropic.com",
+    private val baseUrl: String = DEFAULT_BASE_URL,
     private val maxTokens: Int = 16_000,
     private val requestTimeout: Duration = Duration.ofMinutes(8),
     private val http: HttpClient = HttpClient.newHttpClient(),
@@ -79,6 +80,7 @@ class AnthropicModelGateway(
 
     companion object {
         const val DEFAULT_MODEL = "claude-sonnet-5-5"
+        const val DEFAULT_BASE_URL = "https://api.anthropic.com"
         private const val TICK_SECONDS = 10L
 
         /**
@@ -86,12 +88,12 @@ class AnthropicModelGateway(
          * on first use, so a worker can start — and tests can run — without a key configured.
          */
         fun fromEnv(env: Map<String, String> = System.getenv()): ModelGateway = ModelGateway { system, user, onTick ->
-            val key = env["ANTHROPIC_API_KEY"]?.takeIf { it.isNotBlank() }
+            val key = env.nonBlank("ANTHROPIC_API_KEY")
                 ?: throw ModelGatewayException("ANTHROPIC_API_KEY is not set on the builder worker")
             AnthropicModelGateway(
                 apiKey = key,
-                model = env["FACTORY_MODEL"] ?: DEFAULT_MODEL,
-                baseUrl = env["ANTHROPIC_BASE_URL"] ?: "https://api.anthropic.com",
+                model = env.nonBlank("FACTORY_MODEL") ?: DEFAULT_MODEL,
+                baseUrl = env.nonBlank("ANTHROPIC_BASE_URL") ?: DEFAULT_BASE_URL,
             ).complete(system, user, onTick)
         }
     }

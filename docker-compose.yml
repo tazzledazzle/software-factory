@@ -1,0 +1,145 @@
+# Software Factory, Design C (single machine), one container per layer.
+#
+#   ./scripts/factory-compose.sh up -d --build
+#
+# Trust zones:
+#   builder   - holds the model key; applies model output; can NOT launch containers; has no holdout.
+#   verifier  - no secrets; launches throwaway sandbox containers through a filtered Docker API.
+#   sandbox-* - started per check by the verifier (not long-running services); see docker/*.Dockerfile.
+name: software-factory
+
+x-factory-user: &factory-user "${FACTORY_UID:-1000}:${FACTORY_GID:-1000}"
+
+# OTel agent settings shared by both workers.
+#  - protocol=grpc: the collector's 4317 is gRPC (the agent defaults to http/protobuf, which is 4318).
+#  - grpc instrumentation off: agent 2.11's gRPC instrumentation crashes with NoClassDefFoundError against the gRPC
+#    version Temporal bundles. Temporal emits its own traces, so nothing is lost.
+x-otel-java-opts: &otel-java-opts >-
+  -javaagent:/opt/otel/opentelemetry-javaagent.jar
+  -Dotel.exporter.otlp.endpoint=http://otel-collector:4317
+  -Dotel.exporter.otlp.protocol=grpc
+  -Dotel.logs.exporter=otlp
+  -Dotel.metrics.exporter=otlp
+  -Dotel.instrumentation.grpc.enabled=false
+
+services:
+  temporal:
+    image: temporalio/temporal:latest
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
+    user: *factory-user
+    environment:
+      USER: factory   # running as an arbitrary host uid (no passwd entry); the server refuses to start without $USER
+    ports:
+      # Host ports are configurable so the stack can coexist with a local `temporal server start-dev`.
+      - "127.0.0.1:${FACTORY_TEMPORAL_PORT:-7233}:7233"      # gRPC
+      - "127.0.0.1:${FACTORY_TEMPORAL_UI_PORT:-8233}:8233"   # UI
+    volumes:
+      - "${FACTORY_DATA_DIR:?run via scripts/factory-compose.sh}/temporal:/data"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [factory]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    command: ["--config=/etc/otelcol/config.yaml"]
+    user: *factory-user
+    volumes:
+      - "./otel-collector-config.yaml:/etc/otelcol/config.yaml:ro"
+      - "${FACTORY_DATA_DIR}/traces:/tmp/factory-traces"
+    ports:
+      - "127.0.0.1:${FACTORY_OTLP_PORT:-4317}:4317"
+    networks: [factory]
+
+  # Docker API for the verifier, filtered by ENDPOINT (no images, volumes, networks, exec, build, info).
+  # KNOWN LIMIT (verified): it does not constrain what a container may do. Through this proxy the verifier can stop
+  # any container (including the builder) and create privileged containers or host bind-mounts, i.e. whoever controls
+  # the verifier JVM controls the Docker host. Builder-authored code never runs in the verifier JVM, so this is
+  # acceptable for Design C on a dev machine only. Tracked: bead software-factory-0s7.14 (purpose-built launcher).
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    environment:
+      CONTAINERS: "1"
+      POST: "1"
+      IMAGES: "0"
+      VOLUMES: "0"
+      NETWORKS: "0"
+      EXEC: "0"
+      SERVICES: "0"
+      SWARM: "0"
+      SECRETS: "0"
+      BUILD: "0"
+      INFO: "0"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    networks: [control]
+
+  builder:
+    build: { context: ., dockerfile: docker/builder.Dockerfile }
+    image: factory/builder:local
+    user: *factory-user
+    depends_on:
+      temporal: { condition: service_healthy }
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      FACTORY_WORKTREE_ROOT: "${FACTORY_DATA_DIR}/worktrees"
+      FACTORY_MIRROR_ROOT: "${FACTORY_DATA_DIR}/mirrors"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL:-}"
+      FACTORY_MODEL: "${FACTORY_MODEL:-}"
+      OTEL_SERVICE_NAME: factory-builder
+      JAVA_OPTS: *otel-java-opts
+    volumes:
+      # Same absolute path inside and outside the container: sandbox containers started by the verifier bind-mount
+      # these paths from the host, so both sides must agree on them.
+      - "${FACTORY_DATA_DIR}:${FACTORY_DATA_DIR}"
+    # Lets ANTHROPIC_BASE_URL point at a gateway/fake running on the host (works natively on Docker Desktop).
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [factory]   # outbound internet is required: model API and git remotes
+
+  verifier:
+    build: { context: ., dockerfile: docker/verifier.Dockerfile }
+    image: factory/verifier:local
+    user: *factory-user
+    depends_on:
+      temporal: { condition: service_healthy }
+      docker-proxy: { condition: service_started }
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DOCKER_HOST: tcp://docker-proxy:2375
+      FACTORY_UID: "${FACTORY_UID:-1000}"
+      FACTORY_GID: "${FACTORY_GID:-1000}"
+      FACTORY_SANDBOX_CHECK_IMAGE: factory/sandbox-check:local
+      FACTORY_SANDBOX_HOLDOUT_IMAGE: factory/sandbox-holdout:local
+      FACTORY_SANDBOX_NETWORK: "${FACTORY_SANDBOX_NETWORK:-none}"
+      FACTORY_SANDBOX_GRADLE_RO_CACHE: "${FACTORY_SANDBOX_GRADLE_RO_CACHE:-}"
+      OTEL_SERVICE_NAME: factory-verifier
+      JAVA_OPTS: *otel-java-opts
+    volumes:
+      # Read-only: the verifier inspects worktrees; only sandbox containers ever write to them.
+      - "${FACTORY_DATA_DIR}:${FACTORY_DATA_DIR}:ro"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [factory, control]
+
+  # Build-only entries so one command builds every image the verifier will start. They never run as services.
+  sandbox-check:
+    profiles: ["build"]
+    build: { context: ., dockerfile: docker/sandbox-check.Dockerfile }
+    image: factory/sandbox-check:local
+    deploy: { replicas: 0 }   # build target only; the verifier starts sandboxes itself with `docker run`
+
+  sandbox-holdout:
+    profiles: ["build"]
+    build: { context: ., dockerfile: docker/sandbox-holdout.Dockerfile }
+    image: factory/sandbox-holdout:local
+    deploy: { replicas: 0 }
+
+networks:
+  factory: {}
+  control:
+    internal: true   # the Docker API proxy is reachable only from the verifier

@@ -66,7 +66,7 @@ teardownSandbox ───► git worktree remove
 |---|---|---|
 | Intake and spec | Temporal starter; spec is a versioned file in the target repo | Starter is a dev stub; no webhook or schedule intake |
 | Orchestrator | Temporal workflow per work item, one activity per step | Implemented |
-| Sandboxed execution | git worktrees (per-task, per-branch) | Implemented; **no process/network isolation yet** |
+| Sandboxed execution | git worktrees (per-task, per-branch); check and holdout gates in throwaway containers | Implemented (Docker); see [Container isolation](#container-isolation-what-it-does-and-does-not-protect) for the limits |
 | Verification harness | `./gradlew check` plus the `holdout` module | Implemented; only one holdout criterion |
 | Policy and approval gates | Temporal signal for HIGH-tier specs | Implemented; signal is unauthenticated |
 | Trace and audit | OpenTelemetry Java agent plus Collector | Wired; no factory-specific spans yet |
@@ -83,8 +83,8 @@ This diagram is the design the project is heading toward, not what exists today.
 | Diagram element | Today |
 |---|---|
 | Temporal as the only bus; separate builder and verifier queues | Implemented (queues are separate; both workers still share one JVM) |
-| Holdouts denied to the builder | Partial: `PatchGuard`, context filtering and `ProtectedPathsCriterion`; no filesystem or process isolation |
-| Disposable lanes with no keys, scratch and per-task Gradle cache | Not implemented; the builder worker holds the model key and the verifier runs patch code on the host |
+| Holdouts denied to the builder | Yes in container mode: holdout exists only in its own image, never mounted into the check sandbox or builder; plus `PatchGuard` and `ProtectedPathsCriterion` |
+| Disposable lanes with no keys, scratch and per-task Gradle cache | Partly: the check and holdout gates run in no-network, key-less throwaway containers with scratch tmpfs; no per-task cache scope or trusted cache yet |
 | Attester and Judge (signed evidence, judge reads attested evidence only) | Not implemented; `runChecks` returns an unsigned `CheckReport` |
 | Trusted cache, authenticated ingress, hash-pinned specs | Not implemented |
 | OTel Collector and trace store | Collector wired; no factory-specific spans; the verdict path does not read traces |
@@ -122,7 +122,7 @@ The project currently runs as **Design C** (single machine). Builder and verifie
 - **Real pull requests.** `openPullRequest` is still a stub that returns a fake URL.
 - **Real-model verification.** The loop is proven end to end with a scripted model; the Anthropic client and the real `implement` path have never made a live call.
 - **Behavioural holdout criteria.** Today a patch that touches no protected path passes the holdout stage.
-- **Verifier isolation.** `./gradlew check` runs builder-authored build scripts with host filesystem and network access; builder and verifier workers also share one JVM in `Main.kt`.
+- **A hardened sandbox launcher.** The verifier reaches Docker through a filtered proxy that can still stop containers and create privileged ones (`0s7.14`). Host mode (the default outside compose) still runs patch code unsandboxed.
 - **Idempotent activities and cancellation-safe teardown.**
 - **Authenticated, patch-bound approvals.**
 - **Agentic implementation** (reading files, running tests); generation is currently one prompt, one diff.
@@ -143,7 +143,41 @@ Every item above is tracked as a bead; see [Roadmap and known gaps](#roadmap-and
 
 Gradle 9.9.3 is provided by the wrapper (`./gradlew`).
 
-### Run the worker locally
+### Run in containers (recommended)
+
+One container per layer, with the dangerous step isolated. Needs Docker with Compose.
+
+```bash
+export ANTHROPIC_API_KEY=...                       # only the builder container receives it
+./scripts/factory-compose.sh build                 # builder, verifier, and the two throwaway sandbox images
+./scripts/factory-compose.sh up -d                 # Temporal, collector, docker-proxy, builder, verifier
+
+# Start a workflow from the host. The repo must live where the builder container can see it
+# (under .factory-data/ is mounted at the same path in the containers):
+TEMPORAL_ADDRESS=localhost:7233 ./gradlew :factory-core:runStarter \
+  --args="$PWD/.factory-data/repos/my-repo specs/feature.md LOW"
+```
+
+UI: <http://localhost:8233>. If a host `temporal server start-dev` already owns those ports, set `FACTORY_TEMPORAL_PORT` / `FACTORY_TEMPORAL_UI_PORT` / `FACTORY_OTLP_PORT` before `up`.
+
+| Container | Role | Holds | Can reach |
+|---|---|---|---|
+| `temporal`, `otel-collector` | message bus, traces | nothing sensitive | each other, workers |
+| `builder` | provision, call the model, apply patches | model API key, git credentials | internet (model API, git remotes); **no** Docker, **no** holdout |
+| `verifier` | decides pass/fail | nothing secret; data dir **read-only** | Temporal, a filtered Docker API; **no** model key, **no** holdout |
+| `docker-proxy` | filtered Docker API | the Docker socket | verifier only (internal network) |
+| `sandbox-check` (per run) | runs the patch's `gradle check` | the worktree only | **nothing**: no network, read-only root, non-root, no capabilities, CPU/memory/pid limits |
+| `sandbox-holdout` (per run) | runs the holdout suite | the worktree **read-only**; holdout lives only in this image | nothing |
+
+The check sandbox uses the Gradle baked into its image (`gradle check --offline`) because the wrapper would need the network to download a distribution. Projects with external dependencies need them available offline: mount a pre-warmed Gradle cache with `FACTORY_SANDBOX_GRADLE_RO_CACHE` (mounted read-only; not yet exercised end to end), or consciously open the sandbox network with `FACTORY_SANDBOX_NETWORK`.
+
+#### Container isolation: what it does and does not protect
+
+- **Protects:** builder-authored build scripts and tests run with no network, no host files except the worktree, no capabilities, and no way to see the holdout suite. Verified by `DockerSandboxIntegrationTest`: a hostile build that tries to read host files, read the holdout source, reach the network and write outside the workspace is blocked, while the same build run on the host escapes (control test).
+- **Does not protect:** the verifier talks to Docker through `docker-proxy`, which filters endpoints but not parameters. Verified from inside the verifier container: it can stop other containers and create privileged ones. Anyone who compromises the *verifier JVM* (trusted code; it never runs builder code) controls the Docker host. Fine for a dev machine, not for dark mode. Tracked in `software-factory-0s7.14`.
+- The check and holdout gates share a worktree directory, not a container, and the builder and verifier containers share the data directory (verifier read-only). Passing a commit SHA and checking out fresh (`software-factory-rgl.1`) would remove that sharing.
+
+### Run the worker locally (no containers)
 
 ```bash
 export ANTHROPIC_API_KEY=...        # required for implement()
@@ -181,7 +215,7 @@ Working directories: mirrors in `/tmp/factory-repos`, worktrees in `/tmp/factory
 ./gradlew check                          # everything fast: factory-core + holdout (no integration tests)
 ./gradlew :factory-core:test             # workflow, activity and converter tests (no network, no live Temporal)
 ./gradlew :holdout:test                  # criterion meta-tests
-./gradlew :factory-core:integrationTest  # full-loop proof, ~45s (needs git; no API key)
+./gradlew :factory-core:integrationTest  # full-loop + container-isolation proofs (needs git; Docker + built images for the container cases; no API key)
 ```
 
 ### Full-loop proof (Design C)
@@ -194,6 +228,8 @@ Working directories: mirrors in `/tmp/factory-repos`, worktrees in `/tmp/factory
 4. Holdout wall: a patch that plants a file under `holdout/` is refused before it touches the sandbox.
 5. Defence in depth: a committed patch that slipped past the builder guard is rejected by the holdout gate.
 6. HIGH tier: the workflow waits for `approve`, then the PR carries the approver.
+
+`DockerSandboxIntegrationTest` and two extra `FullLoopIntegrationTest` cases run the same loop with the verifier in throwaway containers, and prove a hostile build is contained (they skip, not fail, when Docker or the images are missing; build them with `./scripts/factory-compose.sh build`).
 
 This proves the loop is wired correctly. It does not prove model quality: no real model is called (see the smoke-test bead), and the pull request is still a stub.
 
@@ -219,6 +255,8 @@ software-factory/
 │       └── model/       SpecRef, Sandbox, CheckReport, WorkResult
 ├── holdout/             acceptance criteria + runner (no dependency on :factory-core)
 ├── approved/            example approved spec
+├── docker/              Dockerfiles: builder, verifier, sandbox-check, sandbox-holdout
+├── docker-compose.yml   one container per layer
 ├── docs/superpowers/    design specs and plans
 ├── scripts/             start-factory.sh
 ├── otel-collector-config.yaml
@@ -249,7 +287,7 @@ See `AGENTS.md` for the agent workflow used in this repository.
 
 ## Security
 
-The factory executes model-written code. Until verifier isolation lands, **do not run it against repositories or on machines you do not control**, and do not give the worker credentials beyond what the task needs. Report vulnerabilities privately to the maintainer rather than in a public issue.
+The factory executes model-written code. Use the container stack (`./scripts/factory-compose.sh`) rather than host mode, and until the sandbox launcher lands (`0s7.14`) **do not run it against repositories or on machines you do not control**, and do not give the worker credentials beyond what the task needs. Report vulnerabilities privately to the maintainer rather than in a public issue.
 
 ## License
 

@@ -7,6 +7,10 @@ import factory.git.CliGitClient
 import factory.model.RiskTier
 import factory.model.SpecRef
 import factory.model.WorkResult
+import factory.sandbox.DockerSandboxConfig
+import factory.sandbox.DockerSandboxRunner
+import factory.sandbox.HostSandboxRunner
+import factory.sandbox.SandboxRunner
 import factory.support.SystemProcessRunner
 import factory.workflow.TaskWorkflow
 import factory.workflow.TaskWorkflowImpl
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -56,7 +61,7 @@ class FullLoopIntegrationTest {
     fun tearDown() { if (this::env.isInitialized) env.close() }
 
     /** Starts builder + verifier workers (separate queues) wired to real activity implementations. */
-    private fun start(model: ScriptedModelGateway) {
+    private fun start(model: ScriptedModelGateway, sandbox: SandboxRunner = HostSandboxRunner(factoryRoot = factoryRoot)) {
         // Time skipping off: real subprocesses run for seconds and must not race simulated activity timeouts.
         env = TestWorkflowEnvironment.newInstance(
             TestEnvironmentOptions.newBuilder()
@@ -74,7 +79,7 @@ class FullLoopIntegrationTest {
             ),
         )
         env.newWorker(TaskWorkflowImpl.VERIFIER_QUEUE)
-            .registerActivitiesImplementations(VerifierActivitiesImpl(factoryRoot = factoryRoot))
+            .registerActivitiesImplementations(VerifierActivitiesImpl(factoryRoot = factoryRoot, sandboxRunner = sandbox))
         env.start()
     }
 
@@ -180,6 +185,40 @@ class FullLoopIntegrationTest {
         val result = env.workflowClient.newUntypedWorkflowStub(id).getResult(WorkResult::class.java)
         val pr = assertInstanceOf(WorkResult.PullRequest::class.java, result)
         assertEquals("test-operator", pr.approvedBy)
+        assertTrue(leftoverWorktrees().isEmpty())
+    }
+
+    // 7, 8: the same loop with the verifier running both gates in throwaway containers ----------------------------
+    private fun dockerSandbox(): SandboxRunner {
+        val cfg = DockerSandboxConfig.fromEnv()
+        val present = listOf(cfg.checkImage, cfg.holdoutImage).all {
+            runCatching { ProcessBuilder("docker", "image", "inspect", it).redirectErrorStream(true).start().waitFor() == 0 }.getOrDefault(false)
+        }
+        assumeTrue(present, "docker images missing; run ./scripts/factory-compose.sh build")
+        return DockerSandboxRunner(cfg)
+    }
+
+    @Test
+    fun `in containers - happy path yields a pull request`() {
+        val model = ScriptedModelGateway(listOf(SampleRepo.goodFromBaseline))
+        start(model, dockerSandbox())
+
+        val result = stub("it-docker-happy").run(spec("it-docker-happy"))
+
+        assertInstanceOf(WorkResult.PullRequest::class.java, result)
+        assertTrue(leftoverWorktrees().isEmpty())
+    }
+
+    @Test
+    fun `in containers - a bad patch is caught by the real check, fed back, and fixed on the second attempt`() {
+        val model = ScriptedModelGateway(listOf(SampleRepo.badTypo, SampleRepo.fixAfterTypo))
+        start(model, dockerSandbox())
+
+        val result = stub("it-docker-retry").run(spec("it-docker-retry"))
+
+        assertInstanceOf(WorkResult.PullRequest::class.java, result)
+        assertEquals(2, model.prompts.size)
+        assertTrue(model.prompts[1].contains("expected goodbye but was goodby"), "failure text from the container reached the model")
         assertTrue(leftoverWorktrees().isEmpty())
     }
 }
