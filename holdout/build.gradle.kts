@@ -12,6 +12,7 @@ application {
 dependencies {
     implementation(libs.logback.classic)
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.test { useJUnitPlatform() }

@@ -46,7 +46,7 @@ class VerifierActivitiesImpl(
             return CheckReport(false, summarize("gradle check", check.output))
         }
 
-        // 2. Holdout suite. Contract: exit 0 = pass; otherwise each stdout line is one failure.
+        // 2. Holdout suite. Contract: exit 0 = pass; otherwise each `FAIL [id]: reason` stdout line is one failure.
         val holdout = exec(
             listOf("./gradlew", ":holdout:run", "--args=$patch", "--quiet", "--console=plain"),
             factoryRoot.canonicalFile,
@@ -55,7 +55,9 @@ class VerifierActivitiesImpl(
         )
         if (!holdout.ok) {
             log.info("[verifier] holdout suite failed for sandbox=${sandbox.id}")
-            return CheckReport(false, summarize(null, holdout.output))
+            // gradlew appends its own "What went wrong" boilerplate; keep only the runner's FAIL lines when present.
+            val runnerLines = holdout.output.lines().filter { it.startsWith("FAIL [") }
+            return CheckReport(false, if (runnerLines.isNotEmpty()) runnerLines else summarize("holdout", holdout.output))
         }
 
         return CheckReport(passed = true)

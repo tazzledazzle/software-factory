@@ -13,7 +13,7 @@ class StubBuilderActivities : BuilderActivities {
     override fun implement(sandbox: Sandbox, spec: SpecRef) = "patch-${sandbox.id}-stub"
     override fun feedback(sandbox: Sandbox, failures: List<String>) = Unit
     override fun openPullRequest(sandbox: Sandbox, patch: String, approvedBy: String?): WorkResult =
-        WorkResult.PullRequest("https://github.com/stub/repo/pull/0-${sandbox.id}", approvedBy)
+        WorkResult.PullRequest("https://github.com/tazzledazzle/stub-repo-example/pull/0-${sandbox.id}", approvedBy)
     override fun teardownSandbox(sandbox: Sandbox) = Unit
 }
 

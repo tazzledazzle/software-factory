@@ -17,7 +17,7 @@ private val log = LoggerFactory.getLogger("factory.Starter")
  */
 fun main(args: Array<String>) {
     val service = WorkflowServiceStubs.newLocalServiceStubs()
-    val client  = WorkflowClient.newInstance(service)
+    val client  = WorkflowClient.newInstance(service, FactoryDataConverter.clientOptions())
 
     val workflowId = "task-demo-001"
 

@@ -35,7 +35,8 @@ class BuilderActivitiesTest {
     @BeforeEach
     fun setUp() {
         origin = File(tmp, "origin").apply { mkdirs() }
-        File(origin, "spec.md").writeText("Make greeting say goodbye.")
+        File(origin, "approved").mkdirs()
+        File(origin, "approved/SPEC.md").writeText("Make greeting say goodbye.")
         File(origin, "Greeter.kt").writeText("fun greet() = \"hello\"\n")
         sh(origin, "git", "init", "-q", "-b", "main")
         sh(origin, "git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
@@ -47,7 +48,7 @@ class BuilderActivitiesTest {
             worktreeRoot = File(tmp, "worktrees"),
             heartbeat = { beats += it },
         )
-        spec = SpecRef("t1", origin.path, "spec.md")
+        spec = SpecRef("t1", origin.path, "approved/SPEC.md")
     }
 
     private val goodDiff = "```diff\n--- a/Greeter.kt\n+++ b/Greeter.kt\n@@ -1 +1 @@\n-fun greet() = \"hello\"\n+fun greet() = \"goodbye\"\n```"

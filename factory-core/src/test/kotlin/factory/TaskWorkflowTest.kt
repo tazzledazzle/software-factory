@@ -1,15 +1,14 @@
 package factory
 
 import factory.activities.BuilderActivities
-
 import factory.activities.VerifierActivities
-
 import factory.model.RiskTier
 import factory.model.SpecRef
 import factory.model.WorkResult
 import factory.workflow.TaskWorkflow
 import factory.workflow.TaskWorkflowImpl
 import io.temporal.client.WorkflowOptions
+import io.temporal.testing.TestEnvironmentOptions
 import io.temporal.testing.TestWorkflowEnvironment
 import io.temporal.worker.Worker
 import org.junit.jupiter.api.AfterEach
@@ -27,7 +26,9 @@ class TaskWorkflowTest {
 
     @BeforeEach
     fun setUp() {
-        testEnv = TestWorkflowEnvironment.newInstance()
+        testEnv = TestWorkflowEnvironment.newInstance(
+            TestEnvironmentOptions.newBuilder().setWorkflowClientOptions(FactoryDataConverter.clientOptions()).build(),
+        )
 
         builderWorker = testEnv.newWorker(TaskWorkflowImpl.BUILDER_QUEUE)
         builderWorker.registerWorkflowImplementationTypes(TaskWorkflowImpl::class.java)
@@ -55,7 +56,7 @@ class TaskWorkflowTest {
                 .build(),
         )
 
-        val result = stub.run(SpecRef("test-low-001", "https://github.com/stub/repo", "spec.md", RiskTier.LOW))
+        val result = stub.run(SpecRef("test-low-001", "https://github.com/tazzledazzle/stub-repo-example", "approved/SPEC.md", RiskTier.LOW))
 
         assertInstanceOf(WorkResult.PullRequest::class.java, result)
         val pr = result as WorkResult.PullRequest
@@ -77,7 +78,7 @@ class TaskWorkflowTest {
         // Start async so we can send the signal before it completes.
         val execution = io.temporal.client.WorkflowClient.start(
             stub::run,
-            SpecRef(workflowId, "https://github.com/stub/repo", "spec.md", RiskTier.HIGH),
+            SpecRef(workflowId, "https://github.com/tazzledazzle/stub-repo-example", "approved/SPEC.md", RiskTier.HIGH),
         )
 
         // Advance simulated time past the approval window to confirm timeout path exists,

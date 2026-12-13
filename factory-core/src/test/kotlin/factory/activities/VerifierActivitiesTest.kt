@@ -49,10 +49,16 @@ class VerifierActivitiesTest {
         assertEquals(1, calls.size)
     }
 
-    @Test fun `holdout stdout lines become failures verbatim`() {
-        val report = verifier(ProcessResult(0, ""), ProcessResult(1, "criterion-a: nope\ncriterion-b: nope\n")).runChecks(sandbox(), "abc")
+    @Test fun `holdout FAIL lines become failures and gradle boilerplate is dropped`() {
+        val out = "FAIL [a]: nope\nFAIL [b]: nope\n\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':holdout:run'.\n"
+        val report = verifier(ProcessResult(0, ""), ProcessResult(1, out)).runChecks(sandbox(), "abc")
         assertFalse(report.passed)
-        assertEquals(listOf("criterion-a: nope", "criterion-b: nope"), report.failures)
+        assertEquals(listOf("FAIL [a]: nope", "FAIL [b]: nope"), report.failures)
+    }
+
+    @Test fun `holdout failure with no FAIL lines falls back to a tagged tail`() {
+        val report = verifier(ProcessResult(0, ""), ProcessResult(1, "Could not find project ':holdout'\n")).runChecks(sandbox(), "abc")
+        assertEquals(listOf("holdout: Could not find project ':holdout'"), report.failures)
     }
 
     @Test fun `failure output is capped to the tail`() {

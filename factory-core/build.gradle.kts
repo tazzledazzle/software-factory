@@ -26,6 +26,7 @@ dependencies {
     implementation(libs.otel.api)
     implementation(libs.otel.sdk.core)
     implementation(libs.jackson.databind)
+    implementation(libs.jackson.kotlin)
     implementation(libs.logback.classic)
 
     testImplementation(libs.temporal.testing)
@@ -35,4 +36,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // A hung workflow task retries forever; fail fast instead of blocking the build.
+    systemProperty("junit.jupiter.execution.timeout.default", "60s")
 }

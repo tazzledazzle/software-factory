@@ -12,7 +12,7 @@ private val log = LoggerFactory.getLogger("factory.Main")
 
 fun main() {
     val service = WorkflowServiceStubs.newLocalServiceStubs()
-    val client  = WorkflowClient.newInstance(service)
+    val client  = WorkflowClient.newInstance(service, FactoryDataConverter.clientOptions())
     val factory = WorkerFactory.newInstance(client)
 
     // Builder worker: owns provisioning, implementation, PR creation.
